@@ -1818,7 +1818,7 @@ function sessionCard(s) {
 function notHeldForm(i) {
   var s = WEEK[i];
   sheet((s.status === 'Upcoming' ? 'Cancel ' : '') + s.group + ' · ' + fmtDate(s.day), '<div class="sub">Nobody is charged for it, and it stays off the list of sessions to log.</div>' +
-    '<div class="sub" style="margin-top:8px">Why</div>' + sel('nhr', 'Cancelled by me', [['Cancelled by me', 'Cancelled by me'], ['Students couldn\'t attend', 'Students couldn\'t attend'], ['Holiday or school event', 'Holiday or school event'], ['Technical problem', 'Technical problem']]) +
+    '<div class="sub" style="margin-top:8px">Why</div>' + sel('nhr', 'Cancelled by me', [['Cancelled by me', 'Cancelled by me'], ['Past papers not done', 'Students didn\'t do the past papers'], ['Students couldn\'t attend', 'Students couldn\'t attend'], ['Holiday or school event', 'Holiday or school event'], ['Technical problem', 'Technical problem']]) +
     '<label class="sub" style="display:flex;gap:8px;align-items:center;margin-top:12px"><input type="checkbox" id="nhm" style="width:auto" onchange="document.getElementById(\'nhmk\').style.display=this.checked?\'\':\'none\'"> Make it up on another day</label>' +
     '<div id="nhmk" style="display:none"><div class="filters" style="margin:6px 0 0"><input id="nhd" type="date" value="' + today() + '"><input id="nht" type="time" value="' + esc(s.start || '19:00') + '"></div>' +
     '<div class="sub">Adds "' + esc(s.group) + ' - make-up" to the Tutoring calendar (Cairo time), so it shows here and in reminders.</div></div>' +
@@ -2969,6 +2969,17 @@ function showTodo() {
     }).join(''));
     // New enquiries from the enquiry form: their checklist, then book the trial (they saw the details on the form).
     var newPros = (cached('prospects') || []).filter(function (p) { return p['Stage'] === 'New'; });
+    // Past-paper rule: sessions where fewer than 2 uploaded the full paper on time (you decide: cancel or keep).
+    var ppc = (d.pastPaperCancels || []).filter(function (p) { return !ppKept(p.sessionId); });
+    if (ppc.length) parts.push('<h2>Past-paper sessions below the rule</h2>' + ppc.map(function (p) {
+      var k = d.pastPaperCancels.indexOf(p);
+      return '<div class="card"><b>' + esc(p.group) + '</b> <span class="sub">' + (p.day === today() ? 'today' : esc(fmtDate(p.day))) + (p.start ? ' ' + esc(p.start) : '') + '</span>' +
+        '<div style="margin-top:4px">' + (p.onTime ? 'Only ' + p.onTime : 'None') + ' of ' + p.students.length + ' uploaded <b>' + esc(p.title) + '</b> on time (the rule needs ' + 2 + ' full papers).</div>' +
+        '<div class="sub" style="margin-top:4px">' + p.students.map(function (x) { return (x.done ? '✅ ' : '❌ ') + esc(x.name) + (x.done ? '' : ' (' + esc(x.status) + ')'); }).join(' · ') + '</div>' +
+        '<div class="chips">' + (p.link ? '<a class="chip folder-chip" href="' + esc(p.link) + '" target="_blank">🗂️ Submissions</a>' : '') + '</div>' +
+        '<div class="sub">Check the uploads are full papers before deciding.</div>' +
+        '<div class="actions"><button class="primary" onclick="ppCancel(' + k + ')">Cancel the session</button><button onclick="ppKeep(' + k + ')">Keep it</button></div></div>';
+    }).join(''));
     if (newPros.length) parts.push('<h2>New enquiries</h2>' + newPros.map(function (p) {
       return '<div class="card nav-row" onclick="todoProspect(\'' + esc(p['Prospect ID']) + '\')"><span><b>' + esc(p['Student name']) + '</b><div class="sub">' +
         esc([p['Course'] && p['Level'] ? p['Course'] + ' ' + p['Level'] : '', examLabel(p), joinsLabel(p), p['Country']].filter(String).join(' · ')) +
@@ -3429,6 +3440,42 @@ function smsPick(i) {
 }
 function forgetSms(key) {
   fetch(READ_URL + '/sms/' + encodeURIComponent(key), { method: 'DELETE', headers: { Authorization: 'Bearer ' + TOKEN }, credentials: 'omit' }).catch(function () {});
+}
+
+// ---------- Past-paper rule: cancel a session when fewer than 2 uploaded the full paper on time ----------
+function ppKept(id) { try { return (JSON.parse(localStorage.getItem('ppKept') || '[]')).indexOf(id) >= 0; } catch (e) { return false; } }
+function ppKeep(k) {
+  var p = TODO.pastPaperCancels[k];
+  try { var l = JSON.parse(localStorage.getItem('ppKept') || '[]'); l.push(p.sessionId); localStorage.setItem('ppKept', JSON.stringify(l.slice(-50))); } catch (e) { /* shows again next time */ }
+  showTodo();
+}
+function ppCancel(k) {
+  var p = TODO.pastPaperCancels[k];
+  if (!confirm('Cancel ' + p.group + ' ' + (p.day === today() ? 'today' : fmtDate(p.day)) + '? It is marked "Did not happen" (reason: past papers not done) and nobody is charged.')) return;
+  call('markNotHeld', { group: p.group, day: p.day, eventId: p.eventId, sessionId: p.sessionId, reason: 'Past papers not done' }, function () {}, {
+    optimistic: function () {
+      patchLocal(function () {
+        var t = cached('todo'); if (t) { (t.soon || []).forEach(function (x) { if (x.sessionId === p.sessionId) x.status = 'Did not happen'; }); t.pastPaperCancels = (t.pastPaperCancels || []).filter(function (x) { return x.sessionId !== p.sessionId; }); }
+        var w = cached('week'); if (w) w.forEach(function (x) { if (x.sessionId === p.sessionId) x.status = 'Did not happen'; });
+      });
+      ppMessages(p);
+    }
+  });
+}
+var PP_MSG = null;
+// The messages: the group, then each parent (one text for those who uploaded on time, one for those who didn't).
+function ppMessages(p) {
+  PP_MSG = p;
+  sheet('Tell them · ' + p.group, '<div class="sub">The group</div><div class="card" style="white-space:pre-wrap;font-size:14px">' + esc(p.groupMessage) + '</div>' +
+    '<button class="primary" style="width:100%" onclick="waSend(\'\', PP_MSG.groupMessage, \'Past-paper session cancelled (group)\')">💬 Send to the group</button>' +
+    '<div class="sub" style="margin-top:14px">Each parent</div>' + p.students.map(function (x, i) {
+      return '<div class="item" style="margin-top:6px"><span>' + (x.done ? '✅ ' : '❌ ') + '<b>' + esc(x.name) + '</b>' + (x.phone ? '' : ' <span class="sub">no number</span>') + '</span>' +
+        '<button class="small" onclick="ppParent(' + i + ',this)">💬 Parent</button></div>';
+    }).join('') + '<div class="sub" style="margin-top:8px">Parents of students who uploaded get a thank-you line; the others are told it didn\'t arrive on time.</div>');
+}
+function ppParent(i, b) {
+  var x = PP_MSG.students[i];
+  waSend(x.phone, x.message, 'Past-paper session cancelled (parent)', { studentId: x.id, label: 'Parent of ' + x.name }, function () { b.textContent = '✓ Sent'; b.disabled = true; });
 }
 </script>
 
