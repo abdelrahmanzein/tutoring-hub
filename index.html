@@ -1810,6 +1810,8 @@ function sessionCard(s) {
       (s.status === 'Upcoming' ? '' : '<button class="secondary" onclick="notHeldForm(' + i + ')">Didn\'t happen</button>')) +
     '</div>' + (s.status === 'Logged' || s.status === 'Did not happen' ? '' : '<div class="chips" style="justify-content:flex-end;margin-top:8px">' +
       '<a class="chip act" href="#" onclick="planQuizForm(' + i + ');return false">📝 ' + (s.quiz ? 'Edit the quiz' : 'Plan a quiz') + '</a>' +
+      (s.day !== today() ? '' : s.quiz && s.quiz.subs === 'Open' ? '<a class="chip act" href="#" onclick="cardQuizClose(' + i + ');return false">🔒 Quiz open · Close</a>'
+        : '<a class="chip act" href="#" onclick="cardQuizOpen(' + i + ');return false">🔓 Open the quiz</a>') +
       (s.quiz && s.quiz.status === 'Planned' ? '<a class="chip act" href="#" onclick="quizAheadForm(' + i + ');return false">🏠 At home' + (Object.keys(s.quiz.ahead || {}).length ? ' (' + Object.keys(s.quiz.ahead).length + ')' : '') + '</a>' : '') +
       (s.status === 'Upcoming' ? '<a class="chip act danger" href="#" onclick="notHeldForm(' + i + ');return false">🚫 Cancel this session</a>' : '') + '</div>') + '</div>';
 }
@@ -2211,7 +2213,7 @@ function quizDefaultInstr(cap, available) {
 var SAME_Q = [];
 function sameQuizChips(p, group) {
   var batch = String(group || '').replace(/\s*G\d+\s*$/i, '').trim(), seen = {};
-  SAME_Q = quizList().filter(function (x) { return x.batch === batch && x.group !== group && !seen[x.topic.toLowerCase()] && (seen[x.topic.toLowerCase()] = true); });
+  SAME_Q = quizList().filter(function (x) { var k = x.paperId || x.topic.toLowerCase(); return x.batch === batch && x.group !== group && !seen[k] && (seen[k] = true); });
   if (!SAME_Q.length) return '';
   return '<div class="sub" style="margin-top:6px">Same quiz as another group?</div><div class="chips" style="margin-top:2px">' + SAME_Q.map(function (x, k) {
     return '<a class="chip act" href="#" onclick="useSameQuiz(\'' + p + '\',' + k + ');return false">📝 ' + esc(x.topic) + ' (' + esc(x.group.replace(batch, '').trim()) + ', ' + esc(fmtDate(String(x.date).slice(0, 10)).slice(0, 5)) + ')</a>'; }).join('') + '</div>';
@@ -2220,6 +2222,9 @@ function useSameQuiz(p, k) {
   var x = SAME_Q[k];
   document.getElementById(p + 't').value = x.topic; document.getElementById(p + 'm').value = x.max || ''; document.getElementById(p + 'a').value = x.available || x.max || '';
   document.getElementById(p + 'i').value = x.instructions || ''; document.getElementById(p + 'l').value = x.link || ''; if (document.getElementById(p + 'd')) document.getElementById(p + 'd').value = String(x.deadline || '').slice(0, 10);
+  // The paper too (9 Dec 2026): without it the sitting wasn't filed under the paper or compared with the other group.
+  document.getElementById(p + 'pid').value = x.paperId || ''; document.getElementById(p + 'iar').value = x.instructionsAr || '';
+  var pp = document.getElementById(p + 'pp'); if (pp && x.paperId) { pp.value = x.paperId; if (QUIZ_PAPERS[x.paperId]) { document.getElementById(p + 'det').style.display = 'none'; quizPaperSummary(p, QUIZ_PAPERS[x.paperId]); } }
   notice('Copied from ' + x.group + ': the levels will be worked out across both groups.');
 }
 // The quiz: pick its paper (Quiz papers) and everything is filled in, shown as one line ("Change" opens the fields).
@@ -2342,6 +2347,74 @@ function savePlanQuiz(i) {
     redrawSessionCards();
     if (!had) notice('Quiz planned. When you log this session, "No homework for next session" is ticked for you.');
   } });
+}
+
+// Opening a quiz in one tap (9 Dec 2026): the quiz planned on the session, then the paper another group of the batch
+// sat (newest first), then the batch's other papers; or type a topic. It is planned on the session and opened, and
+// closes by itself 3 hours after the session. o: {group, day, sessionId, planned: {topic, paperId} | null, done(r)}
+var QO = null;
+function quizOpenSheet(o) {
+  var batch = String(o.group).replace(/\s*G\d+\s*$/i, '').trim(), seen = {}, rows = [];
+  if (o.planned && o.planned.topic) { rows.push({ label: o.planned.topic, sub: 'Planned for this session', paperId: o.planned.paperId || '', topic: o.planned.topic }); if (o.planned.paperId) seen[o.planned.paperId] = true; }
+  quizList().filter(function (x) { return x.batch === batch && x.group !== o.group && x.paperId; })
+    .sort(function (a, b) { return String(b.date).localeCompare(String(a.date)); }).forEach(function (x) {
+      if (seen[x.paperId]) return; seen[x.paperId] = true;
+      rows.push({ label: x.topic, sub: 'Same as ' + x.group.replace(batch, '').trim() + ' (' + fmtDate(String(x.date).slice(0, 10)).slice(0, 5) + ')', paperId: x.paperId });
+    });
+  QO = Object.assign({}, o, { rows: rows, seen: seen });
+  sheet('📝 Open a quiz · ' + o.group, '<div class="sub">Tap the quiz. Students can submit through the group\'s quiz link straight away; it closes by itself 3 hours after the session (students taking it at home keep their link until their due date).</div>' +
+    '<div id="qolist" class="card" style="margin-top:8px">' + quizOpenRows() + '<div class="sub" id="qoload">Loading the other papers…</div></div>' +
+    '<div class="sub" style="margin-top:6px">Another quiz (type the topic)</div><input id="qotopic" placeholder="e.g. Chapter 4 – Sequences">' +
+    '<button style="width:100%;margin-top:8px" onclick="quizOpenGo(-1,this)">Open this one</button>');
+  call('quizPapers', { group: o.group }, function (list) {
+    if (!QO || QO.group !== o.group) return;
+    list.forEach(function (x) { QUIZ_PAPERS[x.id] = x; if (!x.mine || QO.seen[x.id]) return; QO.seen[x.id] = true; QO.rows.push({ label: x.title, sub: x.available + ' marks', paperId: x.id }); });
+    var el = document.getElementById('qolist'); if (el) el.innerHTML = quizOpenRows() || '<div class="sub">No quiz papers for this batch yet: type the topic below.</div>';
+  }, { part: true });
+}
+function quizOpenRows() {
+  return QO.rows.map(function (r, k) {
+    return '<div class="item"><span><b>' + esc(r.label) + '</b><div class="sub">' + esc(r.sub) + '</div></span><button class="small primary" style="width:auto;flex:none" onclick="quizOpenGo(' + k + ',this)">Open</button></div>';
+  }).join('');
+}
+function quizOpenGo(k, btn) {
+  var r = k >= 0 ? QO.rows[k] : { topic: document.getElementById('qotopic').value.trim() };
+  if (!r.paperId && !r.topic) return notice('Type the quiz topic.');
+  hold(btn);
+  var o = QO;
+  call('openSessionQuiz', { group: o.group, day: o.day, sessionId: o.sessionId || '', paperId: r.paperId || '', topic: r.paperId ? '' : r.topic }, function (res) {
+    closeSheet();
+    patchLocal(function () { var g = cached('group', { group: o.group }); if (g) g.quizSub = res; });
+    if (o.done) o.done(res);
+    notice('Open: students can submit now. It closes by itself 3 hours after the session.');
+  });
+}
+// The session card's chips (today only).
+function cardQuizOpen(i) {
+  var s = WEEK[i];
+  quizOpenSheet({ group: s.group, day: s.day, sessionId: s.sessionId, planned: s.quiz ? { topic: s.quiz.topic, paperId: s.quiz.paperId } : null, done: function (r) {
+    var set = function (x) { x.quiz = Object.assign({}, x.quiz || { status: 'Planned' }, { id: r.quizId, topic: (r.open || {}).topic || (x.quiz || {}).topic, subs: 'Open' }); };
+    set(s);
+    patchLocal(function () { var w = cached('week'); if (w) w.forEach(function (x) { if (x.sessionId === s.sessionId) set(x); }); });
+    redrawSessionCards();
+  } });
+}
+function cardQuizClose(i) {
+  var s = WEEK[i];
+  quizCloseNow(s.quiz.id, s.group, function () {
+    s.quiz.subs = 'Closed';
+    patchLocal(function () { var w = cached('week'); if (w) w.forEach(function (x) { if (x.sessionId === s.sessionId && x.quiz) x.quiz.subs = 'Closed'; }); });
+    redrawSessionCards();
+  });
+}
+// Close now (it would close by itself 3 hours after the session).
+function quizCloseNow(quizId, group, done) {
+  if (!confirm('Close submissions now? Students taking it at home can still upload until their own due date.')) return;
+  call('closeQuizSubmissions', { quizId: quizId }, function (r) {
+    patchLocal(function () { var g = cached('group', { group: group }); if (g) g.quizSub = r; });
+    if (done) done(r);
+    notice('Closed.');
+  });
 }
 
 // Entering marks (from To do): raw marks; levels 1–7 are worked out from everyone who took the same quiz.
@@ -2735,11 +2808,10 @@ function quizSubBox(d) {
       }).join('') +
       '<div class="chips" style="margin-top:8px">' + (o.folder ? '<a class="chip act" href="' + esc(o.folder) + '" target="_blank">🗂️ Submissions folder</a>' : '') + '</div>' +
       '<button style="width:100%;margin-top:10px;color:var(--bad);border-color:var(--bad)" onclick="quizSubsClose(\'' + esc(o.id) + '\')">Close submissions</button>' +
-      '<div class="sub" style="margin-top:6px">Stays open (also for students taking it at home) until you close it.</div>';
+      '<div class="sub" style="margin-top:6px">Closes by itself 3 hours after the session. Students taking it at home can still upload until their own due date.</div>';
   } else {
-    h += '<b>📝 Open quiz submissions</b><div class="sub" style="margin:4px 0 8px">' + (q.planned ? 'Today\'s quiz "' + esc(q.planned) + '" opens by itself when the session starts, or open it now.' : 'Students can submit through the group\'s quiz link from now until you close it.') + '</div>' +
-      '<div class="sub">Topic (optional, you can add it later)</div><input id="qstopic" value="' + esc(q.planned || '') + '">' +
-      '<button class="primary" style="width:100%;margin-top:10px" onclick="hold(this);quizSubsOpen()">Open now</button>';
+    h += '<b>📝 Open quiz submissions</b><div class="sub" style="margin:4px 0 8px">' + (q.planned ? 'Today\'s quiz "' + esc(q.planned) + '" opens by itself when the session starts, or open it now.' : 'Pick the quiz: students can submit through the group\'s quiz link straight away. It closes by itself 3 hours after the session.') + '</div>' +
+      '<button class="primary" style="width:100%;margin-top:4px" onclick="quizSubsOpen()">🔓 Open a quiz</button>';
   }
   return h + '<div class="item" style="margin-top:10px"><span><b>📎 Quiz link</b><div class="sub">The same for every quiz: send it once and pin it in the group.</div></span>' +
     '<button class="small" style="width:auto;flex:none" onclick="quizLinkSend()">💬 Send</button></div></div>';
@@ -2749,15 +2821,13 @@ function quizSubsPatch(r) {
   patchLocal(function () { var g = cached('group', { group: name }); if (g) g.quizSub = r; });
   GROUP.quizSub = r; showGroup(name);
 }
+// The same one-tap picker as the session cards (today's planned quiz first).
 function quizSubsOpen() {
-  call('openQuizSubmissions', { group: GROUP.group['Group'], topic: document.getElementById('qstopic').value.trim() }, function (r) { quizSubsPatch(r); notice('Open: students can submit now.'); });
+  var q = GROUP.quizSub || {};
+  quizOpenSheet({ group: GROUP.group['Group'], day: today(), sessionId: q.plannedSession || '', planned: q.planned ? { topic: q.planned, paperId: q.plannedPaper || '' } : null, done: quizSubsPatch });
 }
-// Closing stops students taking it at home from uploading too: they're named first.
-function quizSubsClose(id) {
-  var o = (GROUP.quizSub || {}).open, home = o ? o.rows.filter(function (r) { return r.absent && !r.at; }).map(function (r) { return r.name; }) : [];
-  if (!confirm((home.length ? 'Still taking it at home, not uploaded: ' + home.join(', ') + '. They won\'t be able to upload.\n\n' : '') + 'Close submissions? The link will say no quiz is open.')) return;
-  call('closeQuizSubmissions', { quizId: id }, function (r) { quizSubsPatch(r); notice('Closed.'); });
-}
+// Closing now: students taking it at home keep their link until their own due date.
+function quizSubsClose(id) { quizCloseNow(id, GROUP.group['Group'], quizSubsPatch); }
 function quizSubsRefresh() { call('quizSubs', { group: GROUP.group['Group'], at: Date.now() }, quizSubsPatch); }
 function quizLinkSend() {
   var g = GROUP.group['Group'], link = GROUP.quizSub.link;
@@ -2959,7 +3029,10 @@ function showTodo() {
       return '<div class="card"><div class="item"><span><b>' + esc(s.group) + '</b><div class="sub">' + esc(s.start) + '–' + esc(s.end) + (s.quiz ? ' · 📝 Quiz: ' + esc(s.quiz) : '') + '</div></span>' +
         '<span class="tag ' + (STATUS_TAG[s.status] || '') + '">' + esc(s.status) + '</span></div><div class="chips">' +
         (s.folder ? '<a class="chip folder-chip" href="' + esc(s.folder) + '" target="_blank">🗂️ Assignments</a>' : '') +
-        (hw && hw.link ? '<a class="chip folder-chip" href="' + esc(hw.link) + '" target="_blank">📥 ' + esc(hw.title) + '</a>' : '') + '</div>' +
+        (hw && hw.link ? '<a class="chip folder-chip" href="' + esc(hw.link) + '" target="_blank">📥 ' + esc(hw.title) + '</a>' : '') +
+        // The quiz in one tap (9 Dec 2026): open it (pick the paper) or close it now; it closes by itself 3 hours after.
+        (s.quizInfo && s.quizInfo.subs === 'Open' ? '<a class="chip act" href="#" onclick="todayQuizClose(\'' + esc(s.sessionId) + '\');return false">🔒 Quiz open · Close</a>'
+          : '<a class="chip act" href="#" onclick="todayQuizOpen(\'' + esc(s.sessionId) + '\');return false">🔓 Open the quiz</a>') + '</div>' +
         // The students with their homework status, as on the Sessions screen (tap: their page or the homework status).
         (live[s.sessionId] && live[s.sessionId].students ? '<div class="chips">' + live[s.sessionId].students.map(function (p) {
           return '<button class="chip hw-' + (HW_CLASS[p.hw] || 'none') + '" title="' + esc(p.detail || p.hw || '') + '" onclick="todoStudentChip(\'' + esc(s.sessionId) + '\',\'' + esc(p.id) + '\')">' +
@@ -3476,6 +3549,27 @@ function ppMessages(p) {
 function ppParent(i, b) {
   var x = PP_MSG.students[i];
   waSend(x.phone, x.message, 'Past-paper session cancelled (parent)', { studentId: x.id, label: 'Parent of ' + x.name }, function () { b.textContent = '✓ Sent'; b.disabled = true; });
+}
+</script>
+
+<script>
+// Today's card: open the session's quiz (the picker) or close it.
+function todaySoon(sid) { return (TODO.soon || []).filter(function (x) { return x.sessionId === sid; })[0]; }
+function todayQuizSet(sid, info) {
+  patchLocal(function () {
+    var t = cached('todo'); if (t) (t.soon || []).forEach(function (x) { if (x.sessionId === sid) { x.quizInfo = Object.assign({}, x.quizInfo || {}, info); if (info.topic) x.quiz = info.topic; } });
+    var w = cached('week'); if (w) w.forEach(function (x) { if (x.sessionId === sid) x.quiz = Object.assign({}, x.quiz || { status: 'Planned' }, info.id ? { id: info.id } : {}, info.topic ? { topic: info.topic } : {}, { subs: info.subs }); });
+  });
+  showTodo();
+}
+function todayQuizOpen(sid) {
+  var s = todaySoon(sid); if (!s) return;
+  quizOpenSheet({ group: s.group, day: s.day, sessionId: s.sessionId, planned: s.quizInfo ? { topic: s.quizInfo.topic, paperId: s.quizInfo.paperId } : null,
+    done: function (r) { todayQuizSet(sid, { id: r.quizId, topic: (r.open || {}).topic || '', subs: 'Open' }); } });
+}
+function todayQuizClose(sid) {
+  var s = todaySoon(sid); if (!s || !s.quizInfo) return;
+  quizCloseNow(s.quizInfo.id, s.group, function () { todayQuizSet(sid, { subs: 'Closed' }); });
 }
 </script>
 
