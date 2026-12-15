@@ -144,7 +144,11 @@ function draw(f) {
       field('who', 'أنا', 'I am the', select('who', [['Parent', 'Parent / ولي الأمر'], ['Student', 'Student / الطالب']])) +
     '</div>' +
     '<div class="card"><h2><span>Student</span><span class="ar">الطالب</span></h2>' +
-      field('name', 'اسم الطالب بالإنجليزية', 'Student\'s full name (English)') +
+      field('first', 'الاسم الأول بالإنجليزية', 'First name (English)') +
+      field('last', 'اسم العائلة بالإنجليزية', 'Last name (English)') +
+      field('arabicFirst', 'الاسم الأول بالعربية', 'First name (Arabic)', '<input id="arabicFirst" dir="rtl">') +
+      field('arabicLast', 'اسم العائلة بالعربية', 'Last name (Arabic)', '<input id="arabicLast" dir="rtl">') +
+      field('gender', 'النوع', 'Gender', select('gender', [['M', 'Male / ذكر'], ['F', 'Female / أنثى']])) +
       field('school', 'المدرسة', 'School') +
       field('country', 'بلد الإقامة', 'Country of residence', select('country', f.countries.map(function (c) { return [c.name, c.flag + ' ' + c.name]; }).concat([['Other', '🌍 Other']]))) +
       field('city', 'المدينة', 'City', null, 'So session times are shown in your local time.') +
@@ -225,7 +229,8 @@ function markTopic(t, to) { rowsFor(t).forEach(function (r) { if (!to) delete ST
 
 function send() {
   var a = {};
-  ['who', 'name', 'school', 'country', 'city', 'batch', 'parentName', 'parentRelation', 'heard', 'question', 'website'].forEach(function (id) { a[id] = document.getElementById(id).value.trim(); });
+  ['who', 'first', 'last', 'arabicFirst', 'arabicLast', 'gender', 'school', 'country', 'city', 'batch', 'parentName', 'parentRelation', 'heard', 'question', 'website'].forEach(function (id) { a[id] = document.getElementById(id).value.trim().replace(/\s+/g, ' '); });
+  a.name = (a.first + ' ' + a.last).trim();
   var ex = exam(a.batch); a.batch = ex.batch || ''; a.session = ex.session || 'May'; a.examValue = document.getElementById('batch').value;
   a.level = LVL; a.started = STARTED;
   a.syllabus = {}; if (STARTED === 'yes') Object.keys(ST).forEach(function (k) { if (ST[k] && (LVL === 'HL' || k.indexOf('AHL') !== 0)) a.syllabus[k] = ST[k]; });
@@ -234,11 +239,12 @@ function send() {
     var n = document.getElementById(id).value.replace(/[^0-9]/g, '').replace(/^0+/, '');
     a[id] = n ? document.getElementById(id + 'Code').value + ' ' + n : '';
   });
-  var need = ['who', 'name', 'school', 'country', 'level', 'batch', 'started', 'parentName', 'parentRelation', 'parentWhatsApp'];
+  var need = ['who', 'first', 'last', 'arabicFirst', 'arabicLast', 'gender', 'school', 'country', 'level', 'batch', 'started', 'parentName', 'parentRelation', 'parentWhatsApp'];
   if (document.getElementById('f-city').style.display !== 'none') need.push('city');
   var missing = need.filter(function (id) { return !a[id]; }), err = document.getElementById('err');
   if (missing.length) { err.innerHTML = '<span class="ar">يرجى تعبئة جميع الحقول المطلوبة.</span>\nPlease fill in every required field.'; var el = document.getElementById(missing[0] === 'level' ? 'lvl' : missing[0]); if (el) { el.scrollIntoView({ block: 'center' }); if (el.focus) el.focus(); } return; }
-  if (/[؀-ۿ]/.test(a.name)) { err.textContent = 'Please write the student\'s name in English letters.'; return; }
+  if (/[؀-ۿ]/.test(a.name)) { err.innerHTML = '<span class="ar">يرجى كتابة الاسم بالإنجليزية بحروف إنجليزية.</span>\nPlease write the English name in English letters.'; document.getElementById('first').scrollIntoView({ block: 'center' }); return; }
+  if (!/[؀-ۿ]/.test(a.arabicFirst) || !/[؀-ۿ]/.test(a.arabicLast) || /[A-Za-z]/.test(a.arabicFirst + a.arabicLast)) { err.innerHTML = '<span class="ar">يرجى كتابة الاسم بالعربية بحروف عربية.</span>\nPlease write the Arabic name in Arabic letters.'; document.getElementById('arabicFirst').scrollIntoView({ block: 'center' }); return; }
   SENT = a;
   if (PREVIEW) { thanks(); return; }
   var b = document.getElementById('send'); b.disabled = true; b.textContent = 'Sending…'; err.textContent = '';

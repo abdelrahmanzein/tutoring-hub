@@ -1351,7 +1351,7 @@ function newStudentForm(join) {
       field('npt', 'Payment type', sel('npt', '', f.paymentTypes.map(function (p) { return [p, p]; }))) +
       field('nrate', 'Rate per session (from the Rates tab; change only if agreed otherwise)', '<div class="filters" style="margin:0"><input id="nrate" type="number" step="any"><select id="ncur"><option>EGP</option><option>USD</option></select></div>') +
       field('ntrial', 'Trial session to charge (optional; the trial is charged once they continue)', '<input id="ntrial" type="date">') +
-      field('nbill', 'Billing contact', sel('nbill', 'Parent', [['Parent', 'Parent'], ['Student', 'Student']])) + '</div>' +
+      field('nbill', 'Payment requests go to', sel('nbill', '', [['', 'Choose…'], ['Parent', 'Parent'], ['Student', 'Student']])) + '</div>' +
       '<div class="card"><b>Parent</b>' + field('npn', 'Parent name') + field('npr', 'Relation', '<input id="npr" list="nprl"><datalist id="nprl"><option>Mother</option><option>Father</option></datalist>') +
       field('npw', 'Parent WhatsApp', phoneCells('npw', f)) + '</div>' +
       '<div class="card"><b>Accounts (optional, can be added later)</b>' + (join && join.trialDate ? '<div id="trialmeet" class="sub" style="margin-top:6px">Looking for them in the trial session\'s Meet…</div>' : '') + field('nmeet', 'Meet name') + field('nup', 'Upload account (email)') + field('nnotes', 'Notes') + '</div>' +
@@ -1460,6 +1460,13 @@ function saveNewStudent(confirmSimilar) {
     studentWhatsApp: phoneValue('nsw'), meetId: v('ntm'), group: v('ngr'), since: v('nsince'), paymentType: v('npt'), rate: v('nrate'), currency: v('ncur'),
     trialDates: v('ntrial') ? [v('ntrial')] : [], billing: v('nbill'), parentName: v('npn'), parentRelation: v('npr'), parentWhatsApp: phoneValue('npw'),
     meetName: v('nmeet'), uploadAccount: v('nup'), notes: v('nnotes'), confirmSimilar: confirmSimilar, joinKey: JOIN_KEY };
+  // Every detail the record needs, and billing chosen by you (no preset).
+  var missing = [['first', 'first name'], ['last', 'last name'], ['arabicFirst', 'Arabic first name'], ['arabicLast', 'Arabic last name'], ['gender', 'gender'], ['billing', 'who gets the payment requests']]
+    .filter(function (x) { return !args[x[0]]; }).map(function (x) { return x[1]; });
+  if (missing.length) {
+    document.querySelectorAll('button[disabled]').forEach(function (b) { b.disabled = false; b.textContent = 'Add student'; });
+    return notice('Fill in: ' + missing.join(', ') + '.');
+  }
   call('addStudent', args, function (r) {
     if (r.similar) {
       document.querySelectorAll('button[disabled]').forEach(function (b) { b.disabled = false; b.textContent = 'Add student'; });
@@ -3972,10 +3979,31 @@ function decide(i, continues) {
       '<button class="primary" style="width:100%;margin-top:10px" onclick="closeProspect(' + i + ')">Close</button><div class="sub" style="margin-top:6px">The trial stays free of charge.</div>');
     return;
   }
+  // Review first: every detail the student record needs, and who gets the payment requests (your choice, never preset).
+  var words = String(p['Student name'] || '').trim().split(/\s+/);
+  var v = function (col, guess) { return esc(p[col] || guess || ''); };
+  var box = function (id, label, value, rtl) { return '<div class="sub" style="margin-top:8px">' + label + '</div><input id="' + id + '" value="' + value + '"' + (rtl ? ' dir="rtl"' : '') + '>'; };
+  var parent = p['Parent name'] ? p['Parent name'] + (p['Parent relation'] ? ' (' + p['Parent relation'] + ')' : '') : 'the parent';
+  sheet('Add ' + p['Student name'] + ' to ' + p['Group'],
+    '<div class="sub">Check their details before they become a student.' + (p['First name'] ? '' : ' Older enquiry: the name is split as a guess, and the Arabic name and gender weren\'t asked.') + '</div>' +
+    box('cf', 'First name', v('First name', words[0])) + box('cl', 'Last name', v('Last name', words.slice(1).join(' '))) +
+    box('caf', 'Arabic first name', v('Arabic first name'), true) + box('cal', 'Arabic last name', v('Arabic last name'), true) +
+    '<div class="sub" style="margin-top:8px">Gender</div>' + sel('cg', p['Gender'] || '', [['', 'Choose…'], ['F', 'Female'], ['M', 'Male']]) +
+    '<div class="sub" style="margin-top:8px">Payment requests go to</div>' + sel('cb', '', [['', 'Choose…'], ['Parent', 'Parent: ' + parent], ['Student', 'Student: ' + (words[0] || 'the student')]]) +
+    '<div class="sub" style="margin-top:4px">The form was filled in by the ' + esc(String(p['Contact'] || 'Parent').toLowerCase()) + '.</div>' +
+    '<button class="primary" style="width:100%;margin-top:12px" onclick="confirmContinues(' + i + ')">Add to ' + esc(p['Group']) + '</button>');
+}
+function confirmContinues(i) {
+  var p = PROS[i], g = function (id) { return document.getElementById(id).value.trim(); };
+  var d = { id: p['Prospect ID'], first: g('cf'), last: g('cl'), arabicFirst: g('caf'), arabicLast: g('cal'), gender: g('cg'), billing: g('cb') };
+  var missing = [['first', 'first name'], ['last', 'last name'], ['arabicFirst', 'Arabic first name'], ['arabicLast', 'Arabic last name'], ['gender', 'gender'], ['billing', 'who gets the payment requests']]
+    .filter(function (x) { return !d[x[0]]; }).map(function (x) { return x[1]; });
+  if (missing.length) return notice('Fill in: ' + missing.join(', ') + '.');
+  if (!/[؀-ۿ]/.test(d.arabicFirst + d.arabicLast)) return notice('Write the Arabic name in Arabic letters.');
   closeSheet();
   hold(null);
-  notice('Adding ' + p['Student name'] + ' to ' + p['Group'] + '…');
-  call('prospectContinues', { id: p['Prospect ID'] }, function (r) {
+  notice('Adding ' + d.first + ' ' + d.last + ' to ' + p['Group'] + '…');
+  call('prospectContinues', d, function (r) {
     showProfile(r.added);
     notice('Added to ' + p['Group'] + ' from ' + fmtDate(r.since) + '; the trial is charged.' + (r.similar && r.similar.length ? ' Same name already in the app: ' + r.similar.join(', ') + '.' : ''));
     showWelcome(r);
